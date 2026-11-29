@@ -125,6 +125,18 @@ export function validateChatMessage(rawMessage: unknown): ValidationResult<strin
   return { ok: true, value: cleaned };
 }
 
+function validateOptionalCoordinates(
+  rawCoords: unknown,
+): ValidationResult<Coordinates | undefined> {
+  if (rawCoords === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (!isRecord(rawCoords)) {
+    return { ok: false, errorKey: 'coordinates_invalid' };
+  }
+  return validateCoordinates(rawCoords.lat, rawCoords.lng);
+}
+
 /**
  * Validates a complete household and lifestyle profile against strict allow-lists.
  *
@@ -151,28 +163,25 @@ export function validateUserProfile(raw: unknown): ValidationResult<UserProfile>
   ) {
     return { ok: false, errorKey: 'profile_invalid' };
   }
-  const profile: UserProfile = {
-    city: cityCheck.value,
-    hasKids: raw.hasKids,
-    hasElderly: raw.hasElderly,
-    hasAsthma: raw.hasAsthma,
-    commuteMode: raw.commuteMode,
-    outdoorActivity: raw.outdoorActivity,
-    homeType: raw.homeType,
-    budget: raw.budget,
-    language: raw.language,
-  };
-  if (raw.coordinates !== undefined) {
-    if (!isRecord(raw.coordinates)) {
-      return { ok: false, errorKey: 'coordinates_invalid' };
-    }
-    const coordsCheck = validateCoordinates(raw.coordinates.lat, raw.coordinates.lng);
-    if (!coordsCheck.ok) {
-      return coordsCheck;
-    }
-    profile.coordinates = coordsCheck.value;
+  const coordsCheck = validateOptionalCoordinates(raw.coordinates);
+  if (!coordsCheck.ok) {
+    return coordsCheck;
   }
-  return { ok: true, value: profile };
+  return {
+    ok: true,
+    value: {
+      city: cityCheck.value,
+      hasKids: raw.hasKids,
+      hasElderly: raw.hasElderly,
+      hasAsthma: raw.hasAsthma,
+      commuteMode: raw.commuteMode,
+      outdoorActivity: raw.outdoorActivity,
+      homeType: raw.homeType,
+      budget: raw.budget,
+      language: raw.language,
+      ...(coordsCheck.value ? { coordinates: coordsCheck.value } : {}),
+    },
+  };
 }
 
 function clampBoundedNumber(value: unknown, min: number, max: number): number | null {
@@ -230,19 +239,19 @@ export function validateAqiReading(raw: unknown, fallbackCity: string): AqiReadi
   };
 }
 
+function readSanitizedField(value: unknown, maxLen: number): string {
+  return typeof value === 'string' ? sanitizeText(value, maxLen) : '';
+}
+
 function parseActionItem(raw: unknown, category: PlanCategory, index: number): ActionItem | null {
   if (!isRecord(raw)) {
     return null;
   }
-  const title = typeof raw.title === 'string' ? sanitizeText(raw.title, 120) : '';
-  const description =
-    typeof raw.description === 'string' ? sanitizeText(raw.description, MODEL_TEXT_MAX_LENGTH) : '';
-  const timeframe = typeof raw.timeframe === 'string' ? sanitizeText(raw.timeframe, 80) : '';
-  const healthBenefit =
-    typeof raw.healthBenefit === 'string'
-      ? sanitizeText(raw.healthBenefit, MODEL_TEXT_MAX_LENGTH)
-      : '';
-  const why = typeof raw.why === 'string' ? sanitizeText(raw.why, MODEL_TEXT_MAX_LENGTH) : '';
+  const title = readSanitizedField(raw.title, 120);
+  const description = readSanitizedField(raw.description, MODEL_TEXT_MAX_LENGTH);
+  const timeframe = readSanitizedField(raw.timeframe, 80);
+  const healthBenefit = readSanitizedField(raw.healthBenefit, MODEL_TEXT_MAX_LENGTH);
+  const why = readSanitizedField(raw.why, MODEL_TEXT_MAX_LENGTH);
   const exposureReductionPct = clampBoundedNumber(
     raw.exposureReductionPct,
     0,
@@ -261,13 +270,9 @@ function parseActionItem(raw: unknown, category: PlanCategory, index: number): A
   ) {
     return null;
   }
-  const id =
-    typeof raw.id === 'string' && sanitizeText(raw.id, 40)
-      ? sanitizeText(raw.id, 40)
-      : `${category}-${String(index + 1)}`;
-
+  const rawId = readSanitizedField(raw.id, 40);
   return {
-    id,
+    id: rawId || `${category}-${String(index + 1)}`,
     title,
     description,
     timeframe,

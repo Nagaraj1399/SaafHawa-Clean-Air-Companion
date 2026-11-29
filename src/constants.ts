@@ -86,7 +86,20 @@ export const CHAT_RATE_LIMIT_MAX = 10;
 export const SERVER_PORT = 3000;
 
 /** Maximum HTTP JSON body size accepted by the Express server. */
-export const MAX_JSON_BODY_SIZE = '32kb';
+export const MAX_JSON_BODY_SIZE = '10kb';
+
+/** Strict Content-Security-Policy header emitted by the server. */
+export const SERVER_CSP_HEADER =
+  "default-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'";
+
+/** Permissions-Policy header limiting sensitive browser APIs. */
+export const SERVER_PERMISSIONS_POLICY = 'geolocation=(self), camera=(), microphone=()';
+
+/** Long-lived immutable cache header for hashed static build assets. */
+export const STATIC_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+
+/** Revalidating cache header for HTML entry points. */
+export const INDEX_CACHE_CONTROL = 'no-cache, no-store, must-revalidate';
 
 /** CPCB AQI upper bound for the Good band (0-50). */
 export const CPCB_GOOD_MAX = 50;

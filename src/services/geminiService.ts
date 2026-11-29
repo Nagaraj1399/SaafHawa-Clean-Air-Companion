@@ -216,6 +216,46 @@ function detectRefusal(reply: string): boolean {
   );
 }
 
+interface GeminiResponseShape {
+  text?: string;
+  candidates?: Array<{
+    groundingMetadata?: {
+      groundingChunks?: Array<{
+        web?: { uri?: string; title?: string };
+      }>;
+    };
+  }>;
+}
+
+async function invokeModel(
+  client: GeminiClientLike | undefined,
+  contents: string,
+  config: Record<string, unknown>,
+  fallbackError: string,
+): Promise<GeminiResponseShape> {
+  const ai = client ?? createGeminiClient();
+  let response: GeminiResponseShape;
+  try {
+    response = await ai.models.generateContent({ model: GEMINI_MODEL, contents, config });
+  } catch (err) {
+    throw new GeminiServiceError('API_ERROR', err instanceof Error ? err.message : fallbackError);
+  }
+  if (!response.text?.trim()) {
+    throw new GeminiServiceError('EMPTY_RESPONSE', 'Gemini returned an empty response.');
+  }
+  return response;
+}
+
+function extractGroundingSources(response: GeminiResponseShape): AqiReading['sources'] {
+  const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  return sanitizeSources(
+    rawChunks.map((chunk) => ({
+      title: chunk.web?.title ?? chunk.web?.uri ?? '',
+      url: chunk.web?.uri ?? '',
+    })),
+  );
+}
+
 /**
  * Fetches live CPCB AQI, PM2.5, PM10, 24-hour outlook, and verified grounding sources via
  * `gemini-2.5-flash` with Google Search grounding, backed by a 15-minute TTL cache.
@@ -243,46 +283,25 @@ export async function fetchLiveAqi(
 
   const cacheKey = buildAqiCacheKey(cityCheck.value, input.language, validCoords);
   const cached = aqiCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
+  if (cached) return cached;
 
-  const ai = client ?? createGeminiClient();
-  let response;
-  try {
-    response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: buildAqiPrompt(cityCheck.value, input.language, validCoords),
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION_AQI,
-        tools: [{ googleSearch: {} }],
-        maxOutputTokens: MAX_OUTPUT_TOKENS_AQI,
-      },
-    });
-  } catch (err) {
-    throw new GeminiServiceError(
-      'API_ERROR',
-      err instanceof Error ? err.message : 'Gemini AQI lookup failed.',
-    );
-  }
+  const response = await invokeModel(
+    client,
+    buildAqiPrompt(cityCheck.value, input.language, validCoords),
+    {
+      systemInstruction: SYSTEM_INSTRUCTION_AQI,
+      tools: [{ googleSearch: {} }],
+      maxOutputTokens: MAX_OUTPUT_TOKENS_AQI,
+    },
+    'Gemini AQI lookup failed.',
+  );
 
-  const rawText = response.text?.trim();
-  if (!rawText) {
-    throw new GeminiServiceError('EMPTY_RESPONSE', 'Gemini returned an empty AQI response.');
-  }
-
-  const parsed = parseModelJson(rawText);
-  const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-  const extractedSources = rawChunks.map((chunk) => ({
-    title: chunk.web?.title ?? chunk.web?.uri ?? '',
-    url: chunk.web?.uri ?? '',
-  }));
-
+  const parsed = parseModelJson(response.text as string);
   const validated = validateAqiReading(
     {
       ...(typeof parsed === 'object' && parsed !== null ? parsed : {}),
       isManualFallback: false,
-      sources: sanitizeSources(extractedSources),
+      sources: extractGroundingSources(response),
     },
     cityCheck.value,
   );
@@ -319,37 +338,21 @@ export async function generateCompanionPlan(
 
   const cacheKey = buildPlanCacheKey(profileCheck.value, aqiCheck);
   const cached = planCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
+  if (cached) return cached;
 
-  const ai = client ?? createGeminiClient();
-  let response;
-  try {
-    response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: buildPlanPrompt(profileCheck.value, aqiCheck),
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION_PLAN,
-        responseMimeType: 'application/json',
-        responseSchema: COMPANION_PLAN_SCHEMA,
-        maxOutputTokens: MAX_OUTPUT_TOKENS_PLAN,
-      },
-    });
-  } catch (err) {
-    throw new GeminiServiceError(
-      'API_ERROR',
-      err instanceof Error ? err.message : 'Gemini plan generation failed.',
-    );
-  }
+  const response = await invokeModel(
+    client,
+    buildPlanPrompt(profileCheck.value, aqiCheck),
+    {
+      systemInstruction: SYSTEM_INSTRUCTION_PLAN,
+      responseMimeType: 'application/json',
+      responseSchema: COMPANION_PLAN_SCHEMA,
+      maxOutputTokens: MAX_OUTPUT_TOKENS_PLAN,
+    },
+    'Gemini plan generation failed.',
+  );
 
-  const rawText = response.text?.trim();
-  if (!rawText) {
-    throw new GeminiServiceError('EMPTY_RESPONSE', 'Gemini returned an empty plan response.');
-  }
-
-  const parsed = parseModelJson(rawText);
-  const plan = validateCompanionPlan(parsed);
+  const plan = validateCompanionPlan(parseModelJson(response.text as string));
   if (!plan) {
     throw new GeminiServiceError('MALFORMED_JSON', 'Model plan JSON failed schema validation.');
   }
@@ -380,30 +383,17 @@ export async function sendCompanionChat(
     throw new GeminiServiceError('INVALID_INPUT', 'Invalid AQI context for chat.');
   }
 
-  const ai = client ?? createGeminiClient();
-  let response;
-  try {
-    response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: buildChatPrompt(profileCheck.value, aqiCheck, input.history, msgCheck.value),
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION_CHAT,
-        maxOutputTokens: MAX_OUTPUT_TOKENS_CHAT,
-      },
-    });
-  } catch (err) {
-    throw new GeminiServiceError(
-      'API_ERROR',
-      err instanceof Error ? err.message : 'Gemini chat request failed.',
-    );
-  }
+  const response = await invokeModel(
+    client,
+    buildChatPrompt(profileCheck.value, aqiCheck, input.history, msgCheck.value),
+    {
+      systemInstruction: SYSTEM_INSTRUCTION_CHAT,
+      maxOutputTokens: MAX_OUTPUT_TOKENS_CHAT,
+    },
+    'Gemini chat request failed.',
+  );
 
-  const rawText = response.text?.trim();
-  if (!rawText) {
-    throw new GeminiServiceError('EMPTY_RESPONSE', 'Gemini returned an empty chat response.');
-  }
-
-  const reply = sanitizeText(rawText, 1200);
+  const reply = sanitizeText(response.text as string, 1200);
   return {
     reply,
     isOffTopicRefusal: detectRefusal(reply),
